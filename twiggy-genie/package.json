@@ -1,0 +1,32 @@
+{
+  "name": "twiggy-genie",
+  "version": "1.0.0",
+  "description": "Twiggy Genie food delivery AI assistant platform over MCP",
+  "scripts": {
+    "setup:db": "node setup-database.js",
+    "start:api": "cd api && npm start",
+    "start:mcp": "cd server && npm start",
+    "start:web": "cd web && npm run dev",
+    "eval": "node scripts/eval.js",
+    "test": "cd api && npm test"
+  },
+  "keywords": [
+    "mcp",
+    "food-delivery",
+    "ai-assistant",
+    "twiggy",
+    "anthropic"
+  ],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "axios": "^1.22.0",
+    "bcrypt": "^6.0.0",
+    "cors": "^2.8.6",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "helmet": "^9.0.0",
+    "jsonwebtoken": "^9.0.3",
+    "pg": "^8.23.1"
+  }
+}
