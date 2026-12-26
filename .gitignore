@@ -1,2 +1,22 @@
-node_modules
-web
+# Environment secrets
+twiggy-genie/api/.env
+.env
+
+# Dependencies
+node_modules/
+**/node_modules/
+
+# Backups
+*.backup
+*.before-security
+
+# Claude local configuration
+twiggy-genie/.claude/
+
+# Logs
+*.log
+
+# Local test output
+README.hidden-test-results.md
+*.backup.*
+twiggy-genie/smoke-test.js

@@ -63,7 +63,7 @@ app.post('/api/signup', async (req, res) => {
 
     pool.query(
       'INSERT INTO users (email, password, diet, allergens, city, budget) VALUES ($1, $2, $3, $4, $5, $6) RETURNING user_id, email, diet, allergens, city, budget',
-      [email, hashedPwd, diet || 'nonveg', allergens || [], city || 'bangalore', budget || 500],
+      [email, hashedPwd, diet || 'nonveg', JSON.stringify(allergens || []), city || 'bangalore', budget || 500],
       (err, result) => {
         if (err) {
           console.error('Signup error:', err);
@@ -444,7 +444,7 @@ app.post('/api/orders/:id/cancel', authenticateToken, async (req, res) => {
 
 // Simulate order progression every 5 seconds
 setInterval(() => {
-  pool.query('SELECT * FROM order_previews WHERE status != $1 AND status != $2', ['DELIVERED', 'CANCELLED'], (err, result) => {
+  pool.query('SELECT * FROM order_previews WHERE status IN ($1, $2, $3)', ['ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY'], (err, result) => {
     if (err || result.rows.length === 0) return;
 
     result.rows.forEach(order => {
@@ -469,3 +469,6 @@ const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => console.log(`API server running on port ${PORT}`));
 
 module.exports = app;
+
+
+
