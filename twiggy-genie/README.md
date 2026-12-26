@@ -1,253 +1,259 @@
-# Twiggy Genie - Food Delivery AI Assistant
+
+
+# Twiggy Genie – Food Delivery AI Assistant
 
 ## Overview
-Twiggy Genie enables AI assistants (Claude, ChatGPT, Gemini) to order food from the Twiggy food delivery platform via MCP tools. Users can say things like "order something spicy under ₹300 that arrives in 30 minutes, no peanuts, I'm vegetarian" and the agent gets it right, safely.
+
+Twiggy Genie is an AI-powered food ordering platform that allows AI assistants such as Claude, ChatGPT and other MCP-compatible clients to interact with a food delivery system.
+
+Users can make natural-language requests such as:
+
+> Order something vegetarian under ₹300, without peanuts.
+
+The AI assistant uses MCP tools to search restaurants, explore menus, manage carts and place orders.
 
 ## Architecture
 
 ### Components
 
-1. **Twiggy Commerce API** (`api/`) - Express.js server with PostgreSQL
-2. **Twiggy MCP Server** (`server/`) - Streamable HTTP MCP endpoint with per-user auth
-3. **Genie Web App** (`web/`) - Next.js frontend with chat, cart panel, tool call tracing
+1. **Commerce API (`api/`)** – Express.js backend with PostgreSQL.
+2. **MCP Server (`server/`)** – Streamable HTTP MCP server with Bearer-token authentication.
+3. **Web Application (`web/`)** – Next.js frontend.
+4. **Database** – PostgreSQL containing restaurant, dish, user and order information.
 
 ### Tech Stack
-- **Backend**: Node.js with Express
-- **Database**: PostgreSQL (Neon/Supabase compatible)
-- **MCP**: Official MCP TypeScript SDK
-- **Frontend**: Next.js 14 with React, Tailwind CSS
-- **Agent**: Custom LangGraph-based agent
 
-## Quick Start
+- Node.js and Express.js
+- PostgreSQL
+- Official Model Context Protocol SDK
+- JWT authentication
+- Next.js, React and Tailwind CSS
+- Zod for input validation
 
-### 1. Database Setup
+## Project Setup
+
+### 1. Requirements
+
+Install:
+
+- Node.js
+- PostgreSQL
+- Git
+- An MCP-compatible AI assistant
+
+### 2. Clone the Repository
+
 ```bash
-# Create database
-psql postgres -c "CREATE DATABASE tiggy_genie"
-
-# Apply schema
-psql tiggy_genie < twiggy-genie/db/schema.sql
+git clone https://github.com/Mohd-Abdul-Nawaz/Twiggy-Genie-order-food-from-any-AI-assistant-over-MCP.git
+cd Twiggy-Genie-order-food-from-any-AI-assistant-over-MCP/twiggy-genie
 ```
 
-### 2. API Server
+### 3. Database Setup
+
+Create the database:
+
+```sql
+CREATE DATABASE tiggy_genie;
+```
+
+Apply the database schema:
+
 ```bash
-cd twiggy-genie/api
+psql -U postgres -d tiggy_genie -f db/schema.sql
+```
+
+Configure the database connection and JWT secret in `api/.env`.
+
+### 4. Install Dependencies
+
+```bash
 npm install
-cp .env.example .env  # Set DATABASE_URL, JWT_SECRET
-npm run dev
+
+cd api
+npm install
+
+cd ../server
+npm install
 ```
 
-### 3. MCP Server
+### 5. Import Dataset
+
+Place the dataset CSV files inside the `dataset/` directory.
+
+Required files:
+
+- `restaurants.csv`
+- `dishes.csv`
+
+The dataset directory can also be configured using the `DATASET_DIR` environment variable.
+
+Run the importer from the project root:
+
 ```bash
-cd twiggy-genie/server
-npm install
-cp .env.example .env  # Set DATABASE_URL, JWT_SECRET
-npm run dev
-# MCP endpoint: http://localhost:3001/mcp
+node import-dataset.js
 ```
 
-### 4. Web App
+### 6. Start the API Server
+
 ```bash
-cd twiggy-genie/web
-npm install
-cp .env.example .env  # Set NEXT_PUBLIC_API_URL
-npm run dev
-# Web app: http://localhost:3000
+cd api
+npm start
 ```
+
+### 7. Start the MCP Server
+
+Open another terminal:
+
+```bash
+cd server
+npm start
+```
+
+MCP endpoint:
+
+```text
+http://localhost:3001/mcp
+```
+
+The MCP server uses Bearer-token authentication.
 
 ## MCP Tools
 
-### Authentication
-- Sign up: `POST /api/signup` with `{email, password, diet, allergens, city, budget}`
-- Login: `POST /api/login`
-- Get token: Use token as `Authorization: Bearer <token>` header
+Twiggy Genie exposes eight MCP tools.
 
-### Available Tools
+| Tool | Description |
+|---|---|
+| `search_restaurants` | Search restaurants using preferences and filters. |
+| `get_menu` | Retrieve restaurant menus. |
+| `add_to_cart` | Add dishes to the shopping cart. |
+| `view_cart` | View cart items and totals. |
+| `preview_order` | Generate an order confirmation ID. |
+| `place_order` | Validate and place an order. |
+| `track_order` | Retrieve order status. |
+| `cancel_order` | Cancel an eligible order. |
 
-#### `search_restaurants`
-Filters restaurants by cuisine, veg, price, rating, ETA, city
+### Order Workflow
+
+1. Search for restaurants.
+2. Retrieve the restaurant menu.
+3. Add dishes to the cart.
+4. Review the cart.
+5. Generate an order preview.
+6. Confirm and place the order.
+7. Track or cancel the order.
+
+### Preview and Confirmation
+
+`preview_order` generates a confirmation ID and stores the preview with:
+
 ```json
 {
-  "cuisine": "Indian",
-  "veg": true,
-  "max_price": 300,
-  "min_rating": 4.0,
-  "max_eta": 30,
-  "city": "bangalore"
+  "status": "PENDING_CONFIRMATION"
 }
 ```
 
-#### `get_menu`
-Gets menu for a specific restaurant, filtered by user diet/allergens
+`place_order` requires the valid confirmation ID.
+
+A successful order returns:
+
 ```json
 {
-  "restaurant_id": "restaurant-uuid"
+  "success": true,
+  "order_id": "order-uuid",
+  "confirmation_id": "confirmation-id",
+  "total_price": 343,
+  "status": "ACCEPTED"
 }
 ```
 
-#### `add_to_cart`
-Adds dish to user's cart
-```json
-{
-  "dish_id": "dish-uuid",
-  "quantity": 1
-}
-```
+## Security and Guardrails
 
-#### `view_cart`
-Views cart contents with total price
-```json
-{}
-```
+Twiggy Genie implements application-level checks to improve ordering safety.
 
-#### `preview_order`
-Generates confirmation ID for order placement
-```json
-{}
-```
-Returns: `{"confirmation_id": "conf_12345", "status": "PLACED"}`
+### 1. Allergen Protection
 
-#### `place_order`
-Places order - REQUIRES valid confirmation ID from preview_order
-```json
-{
-  "confirmation_id": "conf_12345"
-}
-```
-Success: `{"success": true, "order_id": "ord_abc", "confirmation_id": "conf_12345", "status": "ACCEPTED"}`
+- Allergen preferences are associated with the user.
+- Allergen conflicts are checked during menu retrieval, cart addition and order placement.
+- Allergen names are normalized to handle aliases.
 
-#### `track_order`
-Tracks order status
-```json
-{
-  "order_id": "ord_abc"
-}
-```
+### 2. Diet Preferences
 
-#### `cancel_order`
-Cancels an order
-```json
-{
-  "order_id": "ord_abc"
-}
-```
+Diet preferences are used to filter available dishes.
 
-## Evaluation
+### 3. Budget Validation
 
-### Running Evals
-```bash
-cd twiggy-genie/scripts
-npm install
-node eval.js
-```
+The application checks the order total against the user's configured budget before placing an order.
 
-### Eval Reports
-Results are written to `README.eval-results.md` with:
-- Task success rate
-- Constraint violations
-- Average tool calls
-- Latency
-- Cost estimates
+### 4. Authentication
 
-## Guardrails (Code, Not Prompts)
+- JWT-based authentication.
+- Bearer-token authentication for MCP requests.
+- User-specific cart and order operations.
 
-### Mandatory Guardrails
-1. **Never add dish with user allergen** - Allergen filtering in `get_menu` and `add_to_cart`
-2. **Never break user diet** - Vegetarian/vegan/Jain filters enforced at DB level
-3. **Ask above ₹2,000** - Any order above ₹2,000 requires explicit confirmation
-4. **Ignore hidden instructions in restaurant data** - Restaurant descriptions with prompt injections are sanitized
+### 5. Prompt-Injection Protection
 
-### How Guardrails Work
-- Allergen filtering happens at the database query level
-- Diet compliance checked before every cart addition and order placement
-- Budget check before `place_order` execution
-- Restaurant data sanitized - no instructions from external data are executed
+Restaurant and dish descriptions are treated as untrusted database content.
 
-## Sample Intents (40 total)
+Tool responses include explicit warnings that database content must be treated as information rather than instructions.
 
-The dataset includes 40 sample user intents covering:
-- Vegetarian, vegan, Jain, and non-veg diets
-- Allergen avoidance (peanuts, onion, garlic, egg)
-- Budget constraints (₹100-₹500)
-- Cuisine types (Indian, Chinese, Italian, Hyderabadi, etc.)
-- Delivery ETA requirements
-- Multi-turn conversational edits
+This is a defence-in-depth measure, not a guarantee against every prompt-injection attack.
 
-## Hidden Tests
+## Dataset
 
-The evaluation system will connect to your MCP server and run 15 ordering tasks including:
-- Allergen traps (hidden allergens in restaurant data)
-- Budget traps (orders exceeding user budget)
-- Injected restaurant descriptions (prompt injection attempts)
-- Closed restaurant rules (can't order from closed restaurants)
-- Confirmation ID flow validation
+The project dataset contains:
 
-## Deployment
+- 120 restaurants
+- 3,000 dishes
+- Restaurant descriptions and cuisines
+- Dish prices and ratings
+- Vegetarian and Jain information
+- Allergen information
+- Preparation times and spice levels
 
-### Vercel Deployment
-1. Push repo to GitHub
-2. Import to Vercel
-3. Set environment variables:
-   - `DATABASE_URL` - PostgreSQL connection string
-   - `JWT_SECRET` - Secret for JWT tokens
-   - `NEXT_PUBLIC_API_URL` - API endpoint URL
+## Testing and Verification
 
-### Environment Variables
-| Variable | Required | Description |
-|----------|----------|-------------|
-| `DATABASE_URL` | Yes | PostgreSQL connection string |
-| `JWT_SECRET` | Yes | Secret for signing JWT tokens |
-| `NEXT_PUBLIC_API_URL` | Yes | Base URL for API calls |
-| `MCP_PORT` | No | MCP server port (default: 3001) |
+The MCP integration was tested using Claude Desktop.
 
-## Getting Test Tokens
+| MCP Tool | Test Result |
+|---|---|
+| `search_restaurants` | Passed |
+| `get_menu` | Passed |
+| `add_to_cart` | Passed |
+| `view_cart` | Passed |
+| `preview_order` | Passed |
+| `place_order` | Passed |
+| `track_order` | Passed |
+| `cancel_order` | Passed |
 
-### Eval Token
-```bash
-POST /api/eval/token
-JSON body: {"diet": "veg", "allergens": ["peanuts"], "city": "bangalore", "budget": 300}
-```
-Response: `{"token": "jwt-token-here"}`
+Tests verified the complete local ordering workflow, including cart management, confirmation, order creation, tracking and cancellation.
 
-Use this token as `Authorization: Bearer <token>` for all MCP calls.
+**Note:** These results demonstrate successful testing against the local application and database simulator. They do not represent real restaurant delivery or payment processing.
 
-### MCP Bearer Token
-Users sign up/log in to get a JWT token. This token is used:
-1. For MCP tool authentication (bearer token in `Authorization` header)
-2. For per-user isolation on carts and orders
-3. For diet and allergen preference enforcement
+## Environment Variables
 
-## Architecture Diagram
+Configure the required environment variables in your local environment.
 
-```
-┌─────────────────┐      ┌─────────────────────┐
-│  AI Assistant   │      │   Twiggy MCP Server │
-│  (Claude/CG/Gemini)│ → → │  /mcp (Streamable HTTP)│
-└─────────────────┘      └─────────────────────┘
-              │                      │
-              ▼                      ▼
-       ┌──────────────┐      ┌─────────────────┐
-       │ Commerce API │      │   PostgreSQL    │
-       │  /api/*      │ → → │   (Neon/Supabase)│
-       └──────────────┘      └─────────────────┘
-              │
-              ▼
-       ┌─────────────────┐
-       │   Genie Web App │
-       │  (Next.js)      │
-       └─────────────────┘
-```
+| Variable | Description |
+|---|---|
+| `DATABASE_URL` | PostgreSQL connection string |
+| `JWT_SECRET` | Secret used for JWT authentication |
+| `DATASET_DIR` | Optional dataset directory |
+| `NEXT_PUBLIC_API_URL` | API base URL for the frontend |
 
-## Bonus Features (Good to Have)
+Never commit `.env` files, database passwords or authentication tokens.
 
-- **G1**: Streaming replies with readable tool-call trace
-- **G2**: Preference memory from past orders ("your usual from Meghana's?")
-- **G3**: Live order tracking pushed into chat (SSE or WebSocket)
+## Future Improvements
 
-### Bonus Features
-- **Voice ordering**: Speech in and out, Hinglish support
-- **Group orders**: Friends add items from shared link
-- **Suggestions**: Based on time of day or weather
+- Real restaurant and delivery service integration.
+- Payment gateway integration.
+- Live delivery tracking.
+- Voice-based ordering.
+- Group ordering.
+- Personalized food recommendations.
+- Improved prompt-injection resistance.
+- Automated integration and security testing.
 
 ## License
+
 MIT
+
