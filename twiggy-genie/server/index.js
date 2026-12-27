@@ -117,8 +117,6 @@ function createMcpServer(user) {
       let query = `
         SELECT
           r.restaurant_id, r.name AS restaurant_name,
-          r.description AS restaurant_description,
-          r.cuisine, r.location, r.is_open,
           r.rating AS restaurant_rating,
           r.price_range, r.prep_time, r.city,
           d.dish_id, d.name AS dish_name,
@@ -177,7 +175,6 @@ function createMcpServer(user) {
           grouped.set(row.restaurant_id, {
             restaurant_id: row.restaurant_id,
             name: row.restaurant_name,
-            description: row.restaurant_description,
             cuisine: row.cuisine,
             location: row.location,
             rating: row.restaurant_rating,
@@ -197,7 +194,6 @@ function createMcpServer(user) {
           spice_level: row.spice_level,
           allergens: row.allergens,
           rating: row.dish_rating,
-          description: row.dish_description
         });
       }
 
