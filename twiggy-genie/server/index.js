@@ -321,12 +321,12 @@ function createMcpServer(user) {
   server.registerTool(
     'preview_order',
     {
-      description: 'Generate an order confirmation ID before placing an order.',
+      description: 'Generate an order preview. Does not place the order.',
       inputSchema: {}
     },
     async () => {
       const cart = await pool.query(
-        `SELECT ci.quantity, d.price
+        `SELECT ci.dish_id, ci.quantity, d.name, d.price, d.restaurant_id
          FROM cart_items ci
          JOIN dishes d ON d.dish_id = ci.dish_id
          WHERE ci.user_id = $1`,
@@ -336,27 +336,26 @@ function createMcpServer(user) {
       if (!cart.rows.length) throw new Error('Your cart is empty');
 
       const total = cart.rows.reduce(
-        (sum, item) => sum + item.price * item.quantity, 0
+        (sum, item) => sum + Number(item.price) * item.quantity, 0
       );
 
-      if (total > user.budget) {
-        throw new Error('Order exceeds your budget');
-      }
+      if (total > user.budget) throw new Error('Order exceeds your budget');
 
       const confirmation_id = `conf_${randomUUID()}`;
 
       await pool.query(
         `INSERT INTO order_previews
-          (user_id, confirmation_id, status)
-         VALUES ($1, $2, 'PENDING_CONFIRMATION')`,
-        [user.user_id, confirmation_id]
+         (user_id, confirmation_id, status, cart_snapshot, total_price)
+         VALUES ($1, $2, 'PENDING_CONFIRMATION', $3, $4)`,
+        [user.user_id, confirmation_id, JSON.stringify(cart.rows), total]
       );
 
       return toolResult({
         confirmation_id,
+        items: cart.rows,
         total_price: total,
         status: 'PENDING_CONFIRMATION',
-        message: 'Review the order before confirming.'
+        message: 'This order has NOT been placed. The user must approve it separately.'
       });
     }
   );
@@ -380,7 +379,7 @@ function createMcpServer(user) {
         `SELECT * FROM order_previews
          WHERE user_id = $1
            AND confirmation_id = $2
-           AND status = 'PENDING_CONFIRMATION'
+           AND status = 'APPROVED'
          FOR UPDATE`,
         [user.user_id, confirmation_id]
       );
@@ -401,6 +400,31 @@ function createMcpServer(user) {
       if (!cart.rows.length) {
         throw new Error('Cart is empty');
       }
+
+      const approvedSnapshot = preview.rows[0].cart_snapshot;
+      const snapshot = typeof approvedSnapshot === 'string'
+        ? JSON.parse(approvedSnapshot) : approvedSnapshot;
+
+      const normalizeCart = rows => rows.map(item => ({
+        dish_id: String(item.dish_id),
+        quantity: Number(item.quantity),
+        price: Number(item.price),
+        restaurant_id: String(item.restaurant_id)
+      })).sort((a, b) => a.dish_id.localeCompare(b.dish_id));
+
+      const currentCart = await client.query(
+        `SELECT ci.dish_id, ci.quantity, d.price, d.restaurant_id
+         FROM cart_items ci
+         JOIN dishes d ON d.dish_id = ci.dish_id
+         WHERE ci.user_id = $1`,
+        [user.user_id]
+      );
+
+      if (JSON.stringify(normalizeCart(snapshot)) !==
+          JSON.stringify(normalizeCart(currentCart.rows))) {
+        throw new Error('Cart changed after approval. Preview again.');
+      }
+
 
       const restaurantIds = [
         ...new Set(cart.rows.map(item => item.restaurant_id))

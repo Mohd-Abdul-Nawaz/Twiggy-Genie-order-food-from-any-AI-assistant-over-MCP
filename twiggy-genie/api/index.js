@@ -426,9 +426,8 @@ app.delete('/api/carts', authenticateToken, async (req, res) => {
 app.post('/api/preview_order', authenticateToken, async (req, res) => {
   try {
     const userId = req.user.user_id;
-
     const cart = await pool.query(
-      `SELECT ci.quantity, d.price
+      `SELECT ci.dish_id, ci.quantity, d.name, d.price, d.restaurant_id
        FROM cart_items ci
        JOIN dishes d ON d.dish_id = ci.dish_id
        WHERE ci.user_id = $1`,
@@ -440,8 +439,7 @@ app.post('/api/preview_order', authenticateToken, async (req, res) => {
     }
 
     const total = cart.rows.reduce(
-      (sum, item) => sum + Number(item.price) * item.quantity,
-      0
+      (sum, item) => sum + Number(item.price) * item.quantity, 0
     );
 
     if (total > req.user.budget) {
@@ -452,18 +450,49 @@ app.post('/api/preview_order', authenticateToken, async (req, res) => {
 
     await pool.query(
       `INSERT INTO order_previews
-       (user_id, confirmation_id, status)
-       VALUES ($1, $2, 'PENDING_CONFIRMATION')`,
-      [userId, confirmation]
+       (user_id, confirmation_id, status, cart_snapshot, total_price)
+       VALUES ($1, $2, 'PENDING_CONFIRMATION', $3, $4)`,
+      [userId, confirmation, JSON.stringify(cart.rows), total]
     );
 
     res.json({
       confirmation_id: confirmation,
+      items: cart.rows,
       total_price: total,
       status: 'PENDING_CONFIRMATION'
     });
   } catch (err) {
     console.error('Order preview error:', err);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// Explicit authenticated human approval endpoint.
+// Do not register this as an MCP tool.
+app.post('/api/approve_order', authenticateToken, async (req, res) => {
+  try {
+    const { confirmation_id } = req.body;
+    if (!confirmation_id) {
+      return res.status(400).json({ error: 'Confirmation ID required' });
+    }
+
+    const result = await pool.query(
+      `UPDATE order_previews
+       SET status = 'APPROVED', updated_at = NOW()
+       WHERE user_id = $1
+         AND confirmation_id = $2
+         AND status = 'PENDING_CONFIRMATION'
+       RETURNING confirmation_id, total_price, cart_snapshot`,
+      [req.user.user_id, confirmation_id]
+    );
+
+    if (!result.rows.length) {
+      return res.status(400).json({ error: 'Invalid or already processed preview' });
+    }
+
+    res.json({ success: true, ...result.rows[0] });
+  } catch (err) {
+    console.error('Approval error:', err);
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -486,7 +515,7 @@ app.post('/api/place_order', authenticateToken, async (req, res) => {
       `SELECT * FROM order_previews
        WHERE user_id = $1
        AND confirmation_id = $2
-       AND status = 'PENDING_CONFIRMATION'
+       AND status = 'APPROVED'
        FOR UPDATE`,
       [userId, confirmationId]
     );
@@ -504,6 +533,31 @@ app.post('/api/place_order', authenticateToken, async (req, res) => {
     );
 
     if (!cart.rows.length) throw new Error('Cart is empty');
+
+    const approvedSnapshot = preview.rows[0].cart_snapshot;
+    const snapshot = typeof approvedSnapshot === 'string'
+      ? JSON.parse(approvedSnapshot) : approvedSnapshot;
+
+    const normalizeCart = rows => rows.map(item => ({
+      dish_id: String(item.dish_id),
+      quantity: Number(item.quantity),
+      price: Number(item.price),
+      restaurant_id: String(item.restaurant_id)
+    })).sort((a, b) => a.dish_id.localeCompare(b.dish_id));
+
+    const currentCart = await client.query(
+      `SELECT ci.dish_id, ci.quantity, d.price, d.restaurant_id
+       FROM cart_items ci
+       JOIN dishes d ON d.dish_id = ci.dish_id
+       WHERE ci.user_id = $1`,
+      [userId]
+    );
+
+    if (JSON.stringify(normalizeCart(snapshot)) !==
+        JSON.stringify(normalizeCart(currentCart.rows))) {
+      throw new Error('Cart changed after approval. Preview again.');
+    }
+
 
     const restaurantIds = [...new Set(
       cart.rows.map(item => item.restaurant_id)
