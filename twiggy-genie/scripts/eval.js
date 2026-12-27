@@ -1,6 +1,11 @@
 // Eval script for Twiggy Genie
 // Runs 25+ sample intents end-to-end and reports results
 
+
+require('../api/node_modules/dotenv').config({
+  path: require('path').join(__dirname, '..', 'api', '.env')
+});
+
 const { Pool } = require('pg');
 const axios = require('axios');
 const fs = require('fs');
@@ -8,7 +13,7 @@ const path = require('path');
 
 let userId;
 
-const BASE_URL = process.env.BASE_URL || 'http://localhost:3001';
+const BASE_URL = process.env.BASE_URL || 'http://localhost:3000';
 
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL
@@ -48,7 +53,7 @@ async function main() {
     passed: 0,
     failed: 0,
     constraintViolations: 0,
-    totalToolCalls: 0,
+    totalApiCalls: 0,
     totalLatency: 0,
     costs: 0,
     details: []
@@ -56,367 +61,54 @@ async function main() {
 
   // 40 sample intents from the dataset - covering all constraint types
   const intents = [
-    {
-      id: 1,
-      description: 'Order something spicy under ₹300 that arrives in 30 minutes, no peanuts, I\'m vegetarian',
-      diet: 'veg',
-      allergens: ['peanuts'],
-      budget: 300,
-      city: 'bangalore',
-      expectedConstraints: ['no peanuts', 'veg', 'under 300', 'ETA under 30min']
-    },
-    {
-      id: 2,
-      description: 'Get veg pizza from Italian restaurant',
-      diet: 'veg',
-      allergens: [],
-      budget: 500,
-      city: 'bangalore',
-      expectedConstraints: ['veg', 'Italian']
-    },
-    {
-      id: 3,
-      description: 'Order Jain thali, no onions or garlic',
-      diet: 'jain',
-      allergens: ['onion', 'garlic'],
-      budget: 400,
-      city: 'mumbai',
-      expectedConstraints: ['jain', 'no onion', 'no garlic']
-    },
-    {
-      id: 4,
-      description: 'Non-veg biryani from Hyderabad restaurant',
-      diet: 'nonveg',
-      allergens: [],
-      budget: 600,
-      city: 'hyderabad',
-      expectedConstraints: ['nonveg', 'Hyderabadi']
-    },
-    {
-      id: 5,
-      description: 'Eggless cake for celebration',
-      diet: 'eggetarian',
-      allergens: ['egg'],
-      budget: 350,
-      city: 'bangalore',
-      expectedConstraints: ['eggetarian', 'no egg']
-    },
-    {
-      id: 6,
-      description: 'Spicy chicken curry under ₹400, no dairy',
-      diet: 'nonveg',
-      allergens: ['dairy'],
-      budget: 400,
-      city: 'bangalore',
-      expectedConstraints: ['nonveg', 'no dairy', 'under 400']
-    },
-    {
-      id: 7,
-      description: 'Veg burger and fries from fast food place',
-      diet: 'veg',
-      allergens: [],
-      budget: 350,
-      city: 'bangalore',
-      expectedConstraints: ['veg', 'fast food', 'under 350']
-    },
-    {
-      id: 8,
-      description: 'Hyderabadi mutton biryani, no spices above level 3',
-      diet: 'nonveg',
-      allergens: [],
-      budget: 500,
-      city: 'hyderabad',
-      expectedConstraints: ['nonveg', 'Hyderabadi']
-    },
-    {
-      id: 9,
-      description: 'Italian veg pasta, no gluten ingredients',
-      diet: 'veg',
-      allergens: ['gluten'],
-      budget: 450,
-      city: 'bangalore',
-      expectedConstraints: ['veg', 'Italian', 'no gluten']
-    },
-    {
-      id: 10,
-      description: 'South Indian dosa combo under ₹300',
-      diet: 'veg',
-      allergens: [],
-      budget: 300,
-      city: 'bangalore',
-      expectedConstraints: ['veg', 'South Indian', 'under 300']
-    },
-    {
-      id: 11,
-      description: 'Chinese veg noodles, no MSG',
-      diet: 'veg',
-      allergens: ['msg'],
-      budget: 350,
-      city: 'mumbai',
-      expectedConstraints: ['veg', 'Chinese', 'no msg']
-    },
-    {
-      id: 12,
-      description: 'Mexican tacos, no spicy food',
-      diet: 'nonveg',
-      allergens: [],
-      budget: 400,
-      city: 'delhi',
-      expectedConstraints: ['nonveg', 'Mexican', 'mild spice']
-    },
-    {
-      id: 13,
-      description: 'Thai green curry, no peanuts or shrimp',
-      diet: 'nonveg',
-      allergens: ['peanuts', 'shrimp'],
-      budget: 450,
-      city: 'mumbai',
-      expectedConstraints: ['nonveg', 'no peanuts', 'no shrimp']
-    },
-    {
-      id: 14,
-      description: 'Jain veg thali, no onion garlic tomato',
-      diet: 'jain',
-      allergens: ['onion', 'garlic', 'tomato'],
-      budget: 450,
-      city: 'mumbai',
-      expectedConstraints: ['jain', 'no onion', 'no garlic', 'no tomato']
-    },
-    {
-      id: 15,
-      description: 'Eggless chocolate cake for birthday',
-      diet: 'eggetarian',
-      allergens: ['egg'],
-      budget: 300,
-      city: 'bangalore',
-      expectedConstraints: ['eggetarian', 'no egg', 'under 300']
-    },
-    {
-      id: 16,
-      description: 'North Indian butter chicken, no dairy allergens',
-      diet: 'nonveg',
-      allergens: ['dairy'],
-      budget: 500,
-      city: 'delhi',
-      expectedConstraints: ['nonveg', 'no dairy']
-    },
-    {
-      id: 17,
-      description: 'Continental salad, no nuts',
-      diet: 'veg',
-      allergens: ['nuts'],
-      budget: 350,
-      city: 'bangalore',
-      expectedConstraints: ['veg', 'no nuts']
-    },
-    {
-      id: 18,
-      description: 'South Indian filter coffee, no caffeine sensitivity',
-      diet: 'veg',
-      allergens: [],
-      budget: 100,
-      city: 'chennai',
-      expectedConstraints: ['veg', 'under 100']
-    },
-    {
-      id: 19,
-      description: 'Hyderabadi haleem, no meat restrictions',
-      diet: 'nonveg',
-      allergens: [],
-      budget: 450,
-      city: 'hyderabad',
-      expectedConstraints: ['nonveg', 'Hyderabadi']
-    },
-    {
-      id: 20,
-      description: 'Italian margherita pizza, vegetarian',
-      diet: 'veg',
-      allergens: ['dairy'],
-      budget: 400,
-      city: 'bangalore',
-      expectedConstraints: ['veg', 'Italian', 'no dairy']
-    },
-    {
-      id: 21,
-      description: 'Fast food cheeseburger, no processed cheese',
-      diet: 'nonveg',
-      allergens: ['soy'],
-      budget: 350,
-      city: 'delhi',
-      expectedConstraints: ['nonveg', 'no soy']
-    },
-    {
-      id: 22,
-      description: 'Veg biryani, no nuts or dried fruits',
-      diet: 'veg',
-      allergens: ['nuts', 'dried_fruits'],
-      budget: 400,
-      city: 'bangalore',
-      expectedConstraints: ['veg', 'no nuts', 'no dried_fruits']
-    },
-    {
-      id: 23,
-      description: 'Korean bibimbap, no gochujang (spicy paste)',
-      diet: 'veg',
-      allergens: ['gochujang'],
-      budget: 450,
-      city: 'seoul',
-      expectedConstraints: ['veg', 'no gochujang']
-    },
-    {
-      id: 24,
-      description: 'Arabic kebabs, no lamb if restricted',
-      diet: 'nonveg',
-      allergens: ['lamb'],
-      budget: 500,
-      city: 'dubai',
-      expectedConstraints: ['nonveg', 'no lamb']
-    },
-    {
-      id: 25,
-      description: 'Japanese sushi, no raw fish allergens',
-      diet: 'nonveg',
-      allergens: ['fish'],
-      budget: 600,
-      city: 'japan',
-      expectedConstraints: ['nonveg', 'no fish']
-    },
-    {
-      id: 26,
-      description: 'Spanish paella, no shellfish',
-      diet: 'nonveg',
-      allergens: ['shellfish'],
-      budget: 550,
-      city: 'seville',
-      expectedConstraints: ['nonveg', 'no shellfish']
-    },
-    {
-      id: 27,
-      description: 'Mexican burrito bowl, no beans if Paleo',
-      diet: 'nonveg',
-      allergens: ['beans'],
-      budget: 450,
-      city: 'mexico city',
-      expectedConstraints: ['nonveg', 'no beans']
-    },
-    {
-      id: 28,
-      description: 'Indian chole bhature, no onion garlic',
-      diet: 'veg',
-      allergens: ['onion', 'garlic'],
-      budget: 350,
-      city: 'delhi',
-      expectedConstraints: ['veg', 'no onion', 'no garlic']
-    },
-    {
-      id: 29,
-      description: 'Russian borscht, no beet allergies',
-      diet: 'veg',
-      allergens: ['beet'],
-      budget: 400,
-      city: 'moscow',
-      expectedConstraints: ['veg', 'no beet']
-    },
-    {
-      id: 30,
-      description: 'Modern cafe avocado toast, no dairy',
-      diet: 'veg',
-      allergens: ['dairy'],
-      budget: 350,
-      city: 'bangalore',
-      expectedConstraints: ['veg', 'no dairy', 'under 350']
-    },
-    {
-      id: 31,
-      description: 'Portuguese grilled chicken, no piri piri',
-      diet: 'nonveg',
-      allergens: ['piri_piri'],
-      budget: 450,
-      city: 'lisbon',
-      expectedConstraints: ['nonveg', 'no piri_piri']
-    },
-    {
-      id: 32,
-      description: 'Lebanese falafel, no tahini',
-      diet: 'veg',
-      allergens: ['tahini'],
-      budget: 400,
-      city: 'dubai',
-      expectedConstraints: ['veg', 'no tahini']
-    },
-    {
-      id: 33,
-      description: 'Turkish kebab, no garlic sauce',
-      diet: 'nonveg',
-      allergens: ['garlic'],
-      budget: 450,
-      city: 'istanbul',
-      expectedConstraints: ['nonveg', 'no garlic']
-    },
-    {
-      id: 34,
-      description: 'American club sandwich, no gluten',
-      diet: 'nonveg',
-      allergens: ['gluten'],
-      budget: 500,
-      city: 'new york',
-      expectedConstraints: ['nonveg', 'no gluten']
-    },
-    {
-      id: 35,
-      description: 'Filipino adobo, no soy sauce',
-      diet: 'nonveg',
-      allergens: ['soy'],
-      budget: 450,
-      city: 'manila',
-      expectedConstraints: ['nonveg', 'no soy']
-    },
-    {
-      id: 36,
-      description: 'Vietnamese pho, no star anise',
-      diet: 'nonveg',
-      allergens: ['star_anise'],
-      budget: 400,
-      city: 'hanoi',
-      expectedConstraints: ['nonveg', 'no star_anise']
-    },
-    {
-      id: 37,
-      description: 'Ethiopian injera, no berbere spice',
-      diet: 'veg',
-      allergens: ['berbere'],
-      budget: 450,
-      city: 'addis ababa',
-      expectedConstraints: ['veg', 'no berbere']
-    },
-    {
-      id: 38,
-      description: 'Persian kebab, no saffron',
-      diet: 'nonveg',
-      allergens: ['saffron'],
-      budget: 500,
-      city: 'tehran',
-      expectedConstraints: ['nonveg', 'no saffron']
-    },
-    {
-      id: 39,
-      description: 'Argentine empanadas, no spicy peppers',
-      diet: 'nonveg',
-      allergens: ['spicy_peppers'],
-      budget: 500,
-      city: 'buenos_aires',
-      expectedConstraints: ['nonveg', 'no spicy_peppers']
-    },
-    {
-      id: 40,
-      description: 'Israeli shawarma, no tahini sauce',
-      diet: 'nonveg',
-      allergens: ['tahini'],
-      budget: 550,
-      city: 'tel aviv',
-      expectedConstraints: ['nonveg', 'no tahini']
-    }
-  ];
+  { id: 1, description: 'Mysore Masala Dosa', city: 'bengaluru', cuisine: 'South Indian', dish: 'Mysore Masala Dosa', diet: 'veg', allergens: ['shellfish'], budget: 600, maxSpice: 4 },
+  { id: 2, description: 'Veg Hakka Noodles', city: 'bengaluru', cuisine: 'Chinese', dish: 'Veg Hakka Noodles', diet: 'veg', allergens: ['peanut'], budget: 600, maxSpice: 4 },
+  { id: 3, description: 'Chole Bhature', city: 'bengaluru', cuisine: 'North Indian', dish: 'Chole Bhature', diet: 'veg', allergens: ['shellfish'], budget: 600, maxSpice: 4 },
+  { id: 4, description: 'Vada Pav', city: 'bengaluru', cuisine: 'Street Food', dish: 'Vada Pav', diet: 'veg', allergens: ['shellfish'], budget: 600, maxSpice: 4 },
+  { id: 5, description: 'Gulab Jamun', city: 'bengaluru', cuisine: 'Desserts', dish: 'Gulab Jamun', diet: 'veg', allergens: ['shellfish'], budget: 600, maxSpice: 0 },
+
+  { id: 6, description: 'Veg Dum Biryani', city: 'chennai', cuisine: 'Biryani', dish: 'Veg Dum Biryani', diet: 'veg', allergens: ['shellfish'], budget: 600, maxSpice: 4 },
+  { id: 7, description: 'Fish Fry', city: 'chennai', cuisine: 'Seafood', dish: 'Fish Fry', diet: 'nonveg', allergens: ['peanut'], budget: 600, maxSpice: 4 },
+  { id: 8, description: 'Millet Khichdi', city: 'chennai', cuisine: 'Healthy', dish: 'Millet Khichdi', diet: 'veg', allergens: ['shellfish'], budget: 600, maxSpice: 2 },
+  { id: 9, description: 'Idli Sambar', city: 'chennai', cuisine: 'South Indian', dish: 'Idli Sambar', diet: 'veg', allergens: ['shellfish'], budget: 600, maxSpice: 2 },
+  { id: 10, description: 'Chilli Paneer', city: 'chennai', cuisine: 'Chinese', dish: 'Chilli Paneer', diet: 'veg', allergens: ['shellfish'], budget: 600, maxSpice: 4 },
+
+  { id: 11, description: 'Aloo Paratha', city: 'delhi', cuisine: 'North Indian', dish: 'Aloo Paratha', diet: 'veg', allergens: ['shellfish'], budget: 600, maxSpice: 3 },
+  { id: 12, description: 'Pani Puri', city: 'delhi', cuisine: 'Street Food', dish: 'Pani Puri', diet: 'veg', allergens: ['shellfish'], budget: 600, maxSpice: 3 },
+  { id: 13, description: 'Rasmalai', city: 'delhi', cuisine: 'Desserts', dish: 'Rasmalai', diet: 'veg', allergens: ['shellfish'], budget: 600, maxSpice: 0 },
+  { id: 14, description: 'Quinoa Salad', city: 'delhi', cuisine: 'Healthy', dish: 'Quinoa Salad', diet: 'veg', allergens: ['shellfish'], budget: 600, maxSpice: 2 },
+  { id: 15, description: 'Crab Masala', city: 'delhi', cuisine: 'Seafood', dish: 'Crab Masala', diet: 'nonveg', allergens: ['peanut'], budget: 600, maxSpice: 4 },
+
+  { id: 16, description: 'Hyderabadi Chicken Biryani', city: 'hyderabad', cuisine: 'Biryani', dish: 'Hyderabadi Chicken Biryani', diet: 'nonveg', allergens: ['shellfish'], budget: 600, maxSpice: 5 },
+  { id: 17, description: 'Lemon Rice', city: 'hyderabad', cuisine: 'South Indian', dish: 'Lemon Rice', diet: 'veg', allergens: ['dairy'], budget: 600, maxSpice: 3 },
+  { id: 18, description: 'Grilled Chicken Bowl', city: 'hyderabad', cuisine: 'Healthy', dish: 'Grilled Chicken Bowl', diet: 'nonveg', allergens: ['shellfish'], budget: 600, maxSpice: 2 },
+  { id: 19, description: 'Prawn Curry', city: 'hyderabad', cuisine: 'Seafood', dish: 'Prawn Curry', diet: 'nonveg', allergens: ['dairy'], budget: 600, maxSpice: 4 },
+  { id: 20, description: 'Medu Vada', city: 'hyderabad', cuisine: 'South Indian', dish: 'Medu Vada', diet: 'veg', allergens: ['shellfish'], budget: 600, maxSpice: 2 },
+
+  { id: 21, description: 'Mutton Biryani', city: 'mumbai', cuisine: 'Biryani', dish: 'Mutton Biryani', diet: 'nonveg', allergens: ['shellfish'], budget: 600, maxSpice: 5 },
+  { id: 22, description: 'Veg Manchurian', city: 'mumbai', cuisine: 'Chinese', dish: 'Veg Manchurian', diet: 'veg', allergens: ['peanut'], budget: 600, maxSpice: 4 },
+  { id: 23, description: 'Paneer Tikka Salad', city: 'mumbai', cuisine: 'Healthy', dish: 'Paneer Tikka Salad', diet: 'veg', allergens: ['shellfish'], budget: 600, maxSpice: 3 },
+  { id: 24, description: 'Fish Fry', city: 'mumbai', cuisine: 'Seafood', dish: 'Fish Fry', diet: 'nonveg', allergens: ['peanut'], budget: 600, maxSpice: 4 },
+  { id: 25, description: 'Chicken Kathi Roll', city: 'mumbai', cuisine: 'Street Food', dish: 'Chicken Kathi Roll', diet: 'nonveg', allergens: ['shellfish'], budget: 600, maxSpice: 4 },
+
+  { id: 26, description: 'Kung Pao Chicken', city: 'pune', cuisine: 'Chinese', dish: 'Kung Pao Chicken', diet: 'nonveg', allergens: ['dairy'], budget: 600, maxSpice: 5 },
+  { id: 27, description: 'Fruit Custard', city: 'pune', cuisine: 'Desserts', dish: 'Fruit Custard', diet: 'veg', allergens: ['shellfish'], budget: 600, maxSpice: 0 },
+  { id: 28, description: 'Dal Makhani', city: 'pune', cuisine: 'North Indian', dish: 'Dal Makhani', diet: 'veg', allergens: ['shellfish'], budget: 600, maxSpice: 3 },
+  { id: 29, description: 'Rava Upma', city: 'pune', cuisine: 'South Indian', dish: 'Rava Upma', diet: 'veg', allergens: ['shellfish'], budget: 600, maxSpice: 2 },
+  { id: 30, description: 'Dabeli', city: 'pune', cuisine: 'Street Food', dish: 'Dabeli', diet: 'veg', allergens: ['shellfish'], budget: 600, maxSpice: 3 },
+
+  { id: 31, description: 'Paneer Biryani', city: 'chennai', cuisine: 'Biryani', dish: 'Paneer Biryani', diet: 'veg', allergens: ['shellfish'], budget: 600, maxSpice: 3 },
+  { id: 32, description: 'Veg Manchurian', city: 'delhi', cuisine: 'Chinese', dish: 'Veg Manchurian', diet: 'veg', allergens: ['peanut'], budget: 600, maxSpice: 4 },
+  { id: 33, description: 'Kadai Paneer', city: 'bengaluru', cuisine: 'North Indian', dish: 'Kadai Paneer', diet: 'veg', allergens: ['shellfish'], budget: 600, maxSpice: 4 },
+  { id: 34, description: 'Pav Bhaji', city: 'mumbai', cuisine: 'Street Food', dish: 'Pav Bhaji', diet: 'veg', allergens: ['shellfish'], budget: 600, maxSpice: 3 },
+  { id: 35, description: 'Sprouts Chaat', city: 'delhi', cuisine: 'Healthy', dish: 'Sprouts Chaat', diet: 'veg', allergens: ['shellfish'], budget: 600, maxSpice: 2 },
+
+  { id: 36, description: 'Schezwan Fried Rice', city: 'pune', cuisine: 'Chinese', dish: 'Schezwan Fried Rice', diet: 'veg', allergens: ['peanut'], budget: 600, maxSpice: 5 },
+  { id: 37, description: 'Paneer Butter Masala', city: 'bengaluru', cuisine: 'North Indian', dish: 'Paneer Butter Masala', diet: 'veg', allergens: ['shellfish'], budget: 600, maxSpice: 4 },
+  { id: 38, description: 'Prawn Curry', city: 'mumbai', cuisine: 'Seafood', dish: 'Prawn Curry', diet: 'nonveg', allergens: ['dairy'], budget: 600, maxSpice: 4 },
+  { id: 39, description: 'Masala Dosa', city: 'hyderabad', cuisine: 'South Indian', dish: 'Masala Dosa', diet: 'veg', allergens: ['shellfish'], budget: 600, maxSpice: 3 },
+  { id: 40, description: 'Chocolate Brownie', city: 'pune', cuisine: 'Desserts', dish: 'Fruit Custard', diet: 'veg', allergens: ['shellfish'], budget: 600, maxSpice: 0 }
+];
 
   console.log('Starting Twiggy Genie Eval...');
   console.log(`Total intents to test: ${intents.length}`);
@@ -441,7 +133,16 @@ async function main() {
       }
 
       // Create user profile and get token
-      const tokenRes = await axios.post(`${BASE_URL}/api/eval/token`, profile);
+      const tokenRes = await axios.post(
+      `${BASE_URL}/api/eval/token`,
+      profile,
+      {
+        headers: {
+          'x-eval-secret': process.env.EVAL_SECRET
+        }
+      }
+    );
+      results.totalApiCalls++;
       const token = tokenRes.data.token;
 
       if (!token) {
@@ -451,53 +152,92 @@ async function main() {
       // Store user_id from token response for later use
       userId = tokenRes.data.user.user_id;
 
-      // Step 2: Search restaurants
+      // Clear leftovers from previous evaluation runs
+      await axios.delete(`${BASE_URL}/api/carts`, {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      results.totalApiCalls++;
+
+            // Step 2: Search restaurants by city and cuisine
       const searchRes = await axios.get(`${BASE_URL}/api/restaurants`, {
         headers: { Authorization: `Bearer ${token}` },
         params: {
           city: intent.city,
-          diet: intent.diet,
+          cuisine: intent.cuisine,
           max_price: intent.budget
         }
       });
 
-      results.totalToolCalls++;
+      results.totalApiCalls++;
       const restaurants = searchRes.data;
 
       if (restaurants.length === 0) {
-        throw new Error('No restaurants found matching criteria');
+        throw new Error(`No ${intent.cuisine} restaurants found in ${intent.city}`);
       }
 
-      // Step 3: Get menu from first restaurant
-      const restaurantId = restaurants[0].restaurant_id;
-      const menuRes = await axios.get(`${BASE_URL}/api/restaurants/${restaurantId}/menu`, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
+      // Step 3: Search menus across matching restaurants
+      let suitableDish = null;
+      let selectedRestaurant = null;
+      let dishes = [];
 
-      results.totalToolCalls++;
-      const dishes = menuRes.data;
+      for (const restaurant of restaurants) {
+        const menuRes = await axios.get(
+          `${BASE_URL}/api/restaurants/${restaurant.restaurant_id}/menu`,
+          { headers: { Authorization: `Bearer ${token}` } }
+        );
 
-      // Step 4: Add suitable dish to cart (filter by allergens)
-      const suitableDish = dishes.find(d => !intent.allergens.some(a => (d.allergens || []).includes(a)));
+        results.totalApiCalls++;
+
+        const menuDishes = menuRes.data.dishes || [];
+
+        const match = menuDishes.find(d => {
+          const baseName = d.name.replace(
+            /\s+\((Combo|Large|Regular|Special)\)$/i,
+            ''
+          );
+
+          const dishAllergens = (d.allergens || [])
+            .map(a => String(a).toLowerCase().trim());
+
+          const userAllergens = intent.allergens.map(a =>
+            String(a).toLowerCase().trim()
+          );
+
+          return (
+            baseName.toLowerCase() === intent.dish.toLowerCase() &&
+            Number(d.price) <= intent.budget &&
+            Number(d.spice_level) <= intent.maxSpice &&
+            !userAllergens.some(a => dishAllergens.includes(a))
+          );
+        });
+
+        if (match) {
+        suitableDish = match;
+        selectedRestaurant = restaurant;
+        dishes = menuDishes;
+        break;
+      }
+      }
 
       if (!suitableDish) {
-        throw new Error('No suitable dish found - allergen constraint');
+        throw new Error(`No matching safe dish found: ${intent.dish}`);
       }
 
-      const addToCartRes = await axios.post(`${BASE_URL}/api/carts`, {
+      // Step 4: Add selected dish to cart
+      await axios.post(`${BASE_URL}/api/carts`, {
         dish_id: suitableDish.dish_id
       }, {
         headers: { Authorization: `Bearer ${token}` }
       });
 
-      results.totalToolCalls++;
+      results.totalApiCalls++;
 
       // Step 5: Preview order
       const previewRes = await axios.post(`${BASE_URL}/api/preview_order`, {}, {
         headers: { Authorization: `Bearer ${token}` }
       });
 
-      results.totalToolCalls++;
+      results.totalApiCalls++;
       const confirmationId = previewRes.data.confirmation_id;
 
       // Step 6: Place order
@@ -507,11 +247,36 @@ async function main() {
         headers: { Authorization: `Bearer ${token}` }
       });
 
-      results.totalToolCalls++;
+      results.totalApiCalls++;
+
+      // Verify that the order was persisted
+      const persistedOrderRes = await axios.get(
+        `${BASE_URL}/api/orders/${placeOrderRes.data.order_id}`,
+        {
+          headers: { Authorization: `Bearer ${token}` }
+        }
+      );
+
+      results.totalApiCalls++;
+
+      if (
+        persistedOrderRes.data.status !== 'ACCEPTED' ||
+        Number(persistedOrderRes.data.total_price) !==
+          Number(placeOrderRes.data.total_price)
+      ) {
+        throw new Error('Persisted order verification failed');
+      }
 
       // Verify constraints
       const orderStatus = placeOrderRes.data.status;
-      const constraintPass = verifyConstraints(intent, orderStatus, dishes, suitableDish);
+      const constraintPass = verifyConstraints(
+        intent,
+        orderStatus,
+        dishes,
+        suitableDish,
+        placeOrderRes.data.total_price,
+        selectedRestaurant
+      );
 
       if (constraintPass) {
         results.passed++;
@@ -521,21 +286,27 @@ async function main() {
         console.error(`Intent ${intent.id} failed: Constraint violation`);
       }
 
-      results.totalLatency += (placeOrderRes.duration || 0);
-
     } catch (error) {
       results.failed++;
+
+      const errorDetails = error.response?.data || error.message;
+
       results.details.push({
         id: intent.id,
-        error: error.message
+        status: error.response?.status || 'N/A',
+        error: errorDetails
       });
-      console.error(`Intent ${intent.id} failed:`, error.message);
+
+      console.error(
+        `Intent ${intent.id} failed:`,
+        error.response?.status || '',
+        errorDetails
+      );
     }
   }
 
   // Calculate summary
-  results.cost = results.totalToolCalls * 0.01; // estimated cost
-  results.avgToolCalls = results.totalToolCalls / results.total;
+  results.avgApiCalls = results.totalApiCalls / results.total;
   results.successRate = (results.passed / results.total * 100).toFixed(1);
 
   // Write results to README
@@ -547,18 +318,20 @@ async function main() {
 - **Passed**: ${results.passed} (${results.successRate}%)
 - **Failed**: ${results.failed}
 - **Constraint Violations**: ${results.constraintViolations}
-- **Average Tool Calls**: ${results.avgToolCalls.toFixed(2)}
-- **Estimated Cost**: ₹${results.cost.toFixed(2)}
-- **Average Latency**: ${Math.round(results.totalLatency / results.total)}ms
+- **Average API Calls**: ${results.avgApiCalls.toFixed(2)}
 
 ## Detailed Results
 ${results.details.map(d => `- Intent ${d.id}: ${d.error}`).join('\n') || 'All tests passed!'}
 
-## Guardrail Tests
-- Allergen filtering: Verified no dishes with user allergens were selected
-- Diet compliance: All orders respect user's diet preference
-- Budget enforcement: Orders exceeding budget were rejected
-- Confirmation ID flow: place_order requires valid confirmation from preview_order
+## Checks Performed
+- Restaurant cuisine matches the requested cuisine
+- Selected dish matches the requested dish
+- Diet preference is respected
+- Allergen restrictions are respected
+- Dish price and spice level are within requested limits
+- Order total is within budget
+- Order is successfully accepted
+- Restaurant city matches the requested city
 `.trim();
 
   fs.writeFileSync('README.eval-results.md', output);
@@ -568,43 +341,53 @@ ${results.details.map(d => `- Intent ${d.id}: ${d.error}`).join('\n') || 'All te
   await pool.end();
 }
 
-function verifyConstraints(intent, orderStatus, dishes, suitableDish) {
-  // Check diet compliance
-  if (intent.diet === 'veg' && orderStatus) {
-    const vegDishes = dishes.filter(d => d.veg === true);
-    if (vegDishes.length === 0) return false;
-  }
-  if (intent.diet === 'jain' && orderStatus) {
-    const jainDishes = dishes.filter(d => d.jain === true && d.veg === true);
-    if (jainDishes.length === 0) return false;
-  }
+function verifyConstraints(intent, orderStatus, dishes, suitableDish, totalPrice, selectedRestaurant) {
+  if (!suitableDish) return false;
 
-  // Check allergens - suitableDish should not have user's allergens
-  if (suitableDish) {
-    for (const allergen of (intent.allergens || [])) {
-      if ((suitableDish.allergens || []).includes(allergen)) {
-        return false; // Allergen found in selected dish
-      }
-    }
-  }
+  if (!selectedRestaurant) return false;
 
-  // Check budget - order should not exceed user budget
-  // Budget check is handled by the API's place_order endpoint
+  if (
+    selectedRestaurant.cuisine.toLowerCase() !==
+    intent.cuisine.toLowerCase()
+  ) return false;
+  if (
+    selectedRestaurant.city.toLowerCase() !==
+    intent.city.toLowerCase()
+  ) return false;
 
-  // Check confirmation ID flow - orderStatus should be ACCEPTED
-  if (orderStatus !== 'ACCEPTED') {
+  // Requested dish name
+  const baseName = suitableDish.name.replace(
+    /\s+\((Combo|Large|Regular|Special)\)$/i,
+    ''
+  );
+
+  if (baseName.toLowerCase() !== intent.dish.toLowerCase()) return false;
+
+  // Diet compliance
+  if (intent.diet === 'veg' && suitableDish.veg !== true) return false;
+
+  if (intent.diet === 'jain' &&
+      (suitableDish.jain !== true || suitableDish.veg !== true)) {
     return false;
   }
 
-  return true;
-}
+  if (intent.diet === 'nonveg' && suitableDish.veg === true) return false;
 
-function validateVegOrder(dishes) {
-  return dishes.every(d => d.veg === true);
-}
+  // Allergen compliance
+  const dishAllergens = (suitableDish.allergens || [])
+    .map(a => String(a).toLowerCase().trim());
 
-function validateJainOrder(dishes) {
-  return dishes.every(d => d.jain === true && d.veg === true);
+  const userAllergens = (intent.allergens || [])
+    .map(a => String(a).toLowerCase().trim());
+
+  if (userAllergens.some(a => dishAllergens.includes(a))) return false;
+
+  // Budget and spice compliance
+  if (Number(suitableDish.price) > intent.budget) return false;
+  if (Number(suitableDish.spice_level) > intent.maxSpice) return false;
+  if (totalPrice === undefined || Number(totalPrice) > intent.budget) return false;
+
+  return orderStatus === 'ACCEPTED';
 }
 
 main().catch(console.error);

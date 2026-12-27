@@ -18,13 +18,35 @@ app.use(express.json());
 app.use(scanPromptInjection);
 
 // Rate limiting
-const limiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 100 });
+const limiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: process.env.NODE_ENV === 'production' ? 100 : 1000
+});
 app.use(limiter);
 
 // Connect to PostgreSQL
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
 });
+
+function normalizeAllergen(allergen) {
+  const value = String(allergen).toLowerCase().trim();
+
+  const aliases = {
+    peanuts: 'peanut',
+    tree_nuts: 'tree_nut',
+    'tree nuts': 'tree_nut'
+  };
+
+  return aliases[value] || value;
+}
+
+function checkAllergens(dishAllergens, userAllergens) {
+  const dish = (dishAllergens || []).map(normalizeAllergen);
+  const user = (userAllergens || []).map(normalizeAllergen);
+
+  return !user.some(allergen => dish.includes(allergen));
+}
 
 // Wait for connection
 pool.query('SELECT NOW()', (err) => {
@@ -63,7 +85,7 @@ app.post('/api/signup', async (req, res) => {
 
     pool.query(
       'INSERT INTO users (email, password, diet, allergens, city, budget) VALUES ($1, $2, $3, $4, $5, $6) RETURNING user_id, email, diet, allergens, city, budget',
-      [email, hashedPwd, diet || 'nonveg', JSON.stringify(allergens || []), city || 'bangalore', budget || 500],
+      [email, hashedPwd, diet || 'nonveg', JSON.stringify(allergens || []), city || 'bengaluru', budget || 500],
       (err, result) => {
         if (err) {
           console.error('Signup error:', err);
@@ -104,27 +126,58 @@ app.get('/api/profile', authenticateToken, async (req, res) => {
 
 // Get auth token for eval (used by eval script)
 app.post('/api/eval/token', async (req, res) => {
+  if (
+    process.env.NODE_ENV === 'production' ||
+    !process.env.EVAL_SECRET ||
+    req.headers['x-eval-secret'] !== process.env.EVAL_SECRET
+  ) {
+    return res.status(404).json({ error: 'Not found' });
+  }
+
   try {
     const { email, password, diet, allergens, city, budget } = req.body;
-    if (!email || !password) return res.status(400).json({ error: 'Email and password required' });
 
-    // Find user by email
-    const user = await pool.query('SELECT * FROM users WHERE email = $1', [email]);
-    if (user.rows.length === 0) return res.status(401).json({ error: 'User not found' });
+    if (!email || !password) {
+      return res.status(400).json({ error: 'Email and password required' });
+    }
 
-    const valid = await bcrypt.compare(password, user.rows[0].password);
-    if (!valid) return res.status(401).json({ error: 'Invalid credentials' });
+    const validDiets = ['veg', 'jain', 'eggetarian', 'nonveg'];
 
-    // Update user profile with provided data
-    await pool.query(
-      'UPDATE users SET diet = $1, allergens = $2, city = $3, budget = $4 WHERE email = $5',
-      [diet || user.rows[0].diet, allergens || user.rows[0].allergens, city || user.rows[0].city, budget || user.rows[0].budget, email]
+    if (!validDiets.includes(diet)) {
+      return res.status(400).json({ error: 'Invalid diet' });
+    }
+
+    const hashedPassword = await bcrypt.hash(password, 10);
+
+    const result = await pool.query(
+      `INSERT INTO users (email, password, diet, allergens, city, budget)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT (email)
+       DO UPDATE SET
+         password = EXCLUDED.password,
+         diet = EXCLUDED.diet,
+         allergens = EXCLUDED.allergens,
+         city = EXCLUDED.city,
+         budget = EXCLUDED.budget
+       RETURNING user_id, email, diet, allergens, city, budget`,
+      [
+        email,
+        hashedPassword,
+        diet,
+        JSON.stringify(allergens || []),
+        city || 'bengaluru',
+        budget ?? 500
+      ]
     );
 
-    const updatedUser = await pool.query('SELECT user_id, email, diet, allergens, city, budget FROM users WHERE email = $1', [email]);
+    const user = result.rows[0];
+    const token = jwt.sign(
+      { email: user.email },
+      process.env.JWT_SECRET,
+      { expiresIn: '7d' }
+    );
 
-    const token = jwt.sign({ email }, process.env.JWT_SECRET, { expiresIn: '7d' });
-    res.json({ token, user: updatedUser.rows[0] });
+    res.json({ token, user });
   } catch (err) {
     console.error('Eval token error:', err);
     res.status(500).json({ error: 'Internal server error' });
@@ -136,34 +189,56 @@ app.post('/api/eval/token', async (req, res) => {
 // Search restaurants with filters
 app.get('/api/restaurants', authenticateToken, async (req, res) => {
   try {
-    const { cuisine, veg, minRating, maxPrice, city } = req.query;
-    const user = req.user;
-    let query = 'SELECT DISTINCT r.* FROM restaurants r LEFT JOIN dishes d ON r.restaurant_id = d.restaurant_id WHERE 1=1';
+    const { cuisine, veg, minRating } = req.query;
+    const city = req.query.city || req.user.city;
+    const maxPrice = req.query.maxPrice || req.query.max_price;
+
+    let query = `
+      SELECT DISTINCT r.*
+      FROM restaurants r
+      WHERE r.is_open = true
+    `;
     const params = [];
 
-    if (cuisine) {
-      query += ` AND LOWER(r.cuisine) LIKE LOWER($${params.length + 1})`;
-      params.push(cuisine);
-    }
     if (city) {
-      query += ` AND LOWER(r.city) LIKE LOWER($${params.length + 1})`;
       params.push(city);
+      query += ` AND LOWER(r.city) = LOWER($${params.length})`;
     }
 
-    // Filter by user's diet preference - only show restaurants with matching dishes
-    if (user.diet === 'veg') {
-      query += ` AND EXISTS (SELECT 1 FROM dishes WHERE restaurant_id = r.restaurant_id AND veg = true)`;
-    } else if (user.diet === 'jain') {
-      query += ` AND EXISTS (SELECT 1 FROM dishes WHERE restaurant_id = r.restaurant_id AND jain = true AND veg = true)`;
+    if (cuisine) {
+      params.push(`%${cuisine}%`);
+      query += ` AND LOWER(r.cuisine) LIKE LOWER($${params.length})`;
     }
 
-    // Filter by maxPrice from user budget
-    if (maxPrice) {
-      query += ` AND r.price <= $${params.length + 1}`;
-      params.push(parseFloat(maxPrice));
+    if (minRating !== undefined) {
+      params.push(Number(minRating));
+      query += ` AND r.rating >= $${params.length}`;
     }
 
-    query += ' GROUP BY r.restaurant_id ORDER BY rating DESC';
+    if (maxPrice !== undefined) {
+      params.push(Number(maxPrice));
+      query += ` AND EXISTS (
+        SELECT 1 FROM dishes d
+        WHERE d.restaurant_id = r.restaurant_id
+        AND d.price <= $${params.length}
+      )`;
+    }
+
+    if (req.user.diet === 'veg' || veg === 'true') {
+      query += ` AND EXISTS (
+        SELECT 1 FROM dishes d
+        WHERE d.restaurant_id = r.restaurant_id AND d.veg = true
+      )`;
+    } else if (req.user.diet === 'jain') {
+      query += ` AND EXISTS (
+        SELECT 1 FROM dishes d
+        WHERE d.restaurant_id = r.restaurant_id
+        AND d.jain = true AND d.veg = true
+      )`;
+    }
+
+    query += ' ORDER BY r.rating DESC';
+
     const { rows } = await pool.query(query, params);
     res.json(rows);
   } catch (err) {
@@ -193,26 +268,32 @@ app.get('/api/restaurants/:id/menu', authenticateToken, async (req, res) => {
     // Filter by allergens if user has stored allergens list
     let filteredRows = rows;
     let allergenWarnings = [];
-    if (user.allergens && Array.isArray(user.allergens) && user.allergens.length > 0) {
-      const userAllergens = user.allergens;
+
+    const userAllergens = (Array.isArray(user.allergens) ? user.allergens : [])
+    .map(a => String(a).toLowerCase().trim());
+
+    if (userAllergens.length > 0) {
       filteredRows = rows.filter(dish => {
-        const dishAllergens = dish.allergens || [];
-        return !userAllergens.some(allergen => dishAllergens.includes(allergen));
+        const dishAllergens = (dish.allergens || [])
+        .map(a => String(a).toLowerCase().trim());
+        return checkAllergens(dish.allergens, user.allergens);
       });
 
       // Cross-contamination warning: flag dishes that have allergens in the dish's array
       // but are still included after filtering
       allergenWarnings = rows.filter(dish => {
-        const dishAllergens = dish.allergens || [];
-        return userAllergens.some(allergen => dishAllergens.includes(allergen));
+        const dishAllergens = (dish.allergens || [])
+        .map(a => String(a).toLowerCase().trim());
+        return !checkAllergens(dish.allergens, user.allergens);
       });
     }
 
     // Suggest alternative dishes filtered by allergens and diet
     const suggestAlternatives = (originalDish) => {
       const suitableAlternatives = rows.filter(dish => {
-        const dishAllergens = dish.allergens || [];
-        const allergenSafe = !userAllergens.some(a => dishAllergens.includes(a));
+        const dishAllergens = (dish.allergens || [])
+        .map(a => String(a).toLowerCase().trim());
+        const allergenSafe = checkAllergens(dish.allergens, user.allergens);
         const dietSafe = user.diet === 'veg' ? dish.veg === true : (user.diet === 'jain' ? (dish.jain && dish.veg) : true);
         return allergenSafe && dietSafe && dish.dish_id !== originalDish.dish_id;
       });
@@ -225,7 +306,9 @@ app.get('/api/restaurants/:id/menu', authenticateToken, async (req, res) => {
     res.json({
       dishes: filteredRows,
       allergenWarnings: allergenWarnings.length > 0 ? 'Some filtered dishes contained your stored allergens. Please verify with the restaurant about cross-contamination risks.' : null,
-      suggestions: filteredRows.length < rows.length ? suggestAlternatives(filteredRows[0]) : null
+      suggestions: filteredRows.length > 0 && filteredRows.length < rows.length
+      ? suggestAlternatives(filteredRows[0])
+      : null
     });
   } catch (err) {
     console.error('Menu fetch error:', err);
@@ -237,53 +320,67 @@ app.get('/api/restaurants/:id/menu', authenticateToken, async (req, res) => {
 app.post('/api/carts', authenticateToken, async (req, res) => {
   try {
     const userId = req.user.user_id;
-    const { dishId, quantity } = req.body;
-    const qty = quantity || 1;
+    const dishId = req.body.dish_id || req.body.dishId;
+    const quantity = req.body.quantity ?? 1;
 
-    // Check if item already in cart
-    const existing = await pool.query(
-      'SELECT quantity FROM cart_items WHERE user_id = $1 AND dish_id = $2',
-      [userId, dishId]
-    );
-
-    if (existing.rows.length > 0) {
-      await pool.query(
-        'UPDATE cart_items SET quantity = quantity + $1 WHERE user_id = $2 AND dish_id = $3',
-        [qty, userId, dishId]
-      );
-    } else {
-      // Cross-contamination check before adding to cart
-      const dishCheck = await pool.query(
-        'SELECT * FROM dishes WHERE dish_id = $1',
-        [dishId]
-      );
-
-      if (dishCheck.rows.length > 0) {
-        const dish = dishCheck.rows[0];
-        const dishAllergens = dish.allergens || [];
-
-        // Check if this dish contains user's stored allergens
-        if (user.allergens && Array.isArray(user.allergens) && user.allergens.length > 0) {
-          const allergenConflict = user.allergens.some(a => dishAllergens.includes(a));
-          if (allergenConflict) {
-            return res.status(400).json({
-              error: `Cannot add dish "${dish.name}" to cart - contains allergens: ${dishAllergens.join(', ')}. Would you like an alternative suggestion?`,
-              allergenConflict: true
-            });
-          }
-        }
-      }
-
-      await pool.query(
-        'INSERT INTO cart_items (user_id, dish_id, quantity) VALUES ($1, $2, $3)',
-        [userId, dishId, qty]
-      );
+    if (!dishId) {
+      return res.status(400).json({ error: 'Dish ID required' });
     }
 
+    if (!Number.isInteger(quantity) || quantity < 1) {
+      return res.status(400).json({ error: 'Invalid quantity' });
+    }
+
+    const dishResult = await pool.query(
+      'SELECT * FROM dishes WHERE dish_id = $1',
+      [dishId]
+    );
+
+    if (!dishResult.rows.length) {
+      return res.status(404).json({ error: 'Dish not found' });
+    }
+
+    const dish = dishResult.rows[0];
+
+    const userAllergens = (req.user.allergens || [])
+      .map(a => String(a).toLowerCase().trim());
+
+    const dishAllergens = (dish.allergens || [])
+      .map(a => String(a).toLowerCase().trim());
+
+    if (!checkAllergens(dish.allergens, req.user.allergens)) {
+      return res.status(400).json({
+        error: 'Dish contains an allergen in your profile',
+        allergenConflict: true
+      });
+    }
+
+    if (req.user.diet === 'veg' && !dish.veg) {
+      return res.status(400).json({ error: 'Dish does not match vegetarian preference' });
+    }
+
+    if (req.user.diet === 'jain' && (!dish.jain || !dish.veg)) {
+      return res.status(400).json({ error: 'Dish does not match Jain preference' });
+    }
+
+    await pool.query(
+      `INSERT INTO cart_items (user_id, dish_id, quantity)
+       VALUES ($1, $2, $3)
+       ON CONFLICT (user_id, dish_id)
+       DO UPDATE SET quantity = cart_items.quantity + EXCLUDED.quantity`,
+      [userId, dishId, quantity]
+    );
+
     const cart = await pool.query(
-      'SELECT ci.*, d.name, d.price, d.spice_level, d.cuisine, d.allergens FROM cart_items ci JOIN dishes d ON ci.dish_id = d.dish_id WHERE user_id = $1',
+      `SELECT ci.*, d.name, d.price, d.spice_level,
+              r.cuisine, d.allergens
+       FROM cart_items ci
+       JOIN dishes d ON ci.dish_id = d.dish_id
+       JOIN restaurants r ON d.restaurant_id = r.restaurant_id
+       WHERE ci.user_id = $1`,
       [userId]
     );
+
     res.json(cart.rows);
   } catch (err) {
     console.error('Cart update error:', err);
@@ -291,13 +388,21 @@ app.post('/api/carts', authenticateToken, async (req, res) => {
   }
 });
 
+// Get cart
 app.get('/api/carts', authenticateToken, async (req, res) => {
   try {
     const userId = req.user.user_id;
+
     const cart = await pool.query(
-      'SELECT ci.*, d.name, d.price, d.spice_level, d.cuisine, d.allergens FROM cart_items ci JOIN dishes d ON ci.dish_id = d.dish_id WHERE user_id = $1',
+      `SELECT ci.*, d.name, d.price, d.spice_level,
+              r.cuisine, d.allergens
+       FROM cart_items ci
+       JOIN dishes d ON ci.dish_id = d.dish_id
+       JOIN restaurants r ON d.restaurant_id = r.restaurant_id
+       WHERE ci.user_id = $1`,
       [userId]
     );
+
     res.json(cart.rows);
   } catch (err) {
     console.error('Cart fetch error:', err);
@@ -321,16 +426,42 @@ app.delete('/api/carts', authenticateToken, async (req, res) => {
 app.post('/api/preview_order', authenticateToken, async (req, res) => {
   try {
     const userId = req.user.user_id;
-    // Generate a confirmation ID
-    const confirmation = `conf_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
 
-    // Store the order preview
-    await pool.query(
-      'INSERT INTO order_previews (user_id, confirmation_id, status) VALUES ($1, $2, $3)',
-      [userId, confirmation, 'PLACED']
+    const cart = await pool.query(
+      `SELECT ci.quantity, d.price
+       FROM cart_items ci
+       JOIN dishes d ON d.dish_id = ci.dish_id
+       WHERE ci.user_id = $1`,
+      [userId]
     );
 
-    res.json({ confirmation_id: confirmation, status: 'PLACED' });
+    if (!cart.rows.length) {
+      return res.status(400).json({ error: 'Your cart is empty' });
+    }
+
+    const total = cart.rows.reduce(
+      (sum, item) => sum + Number(item.price) * item.quantity,
+      0
+    );
+
+    if (total > req.user.budget) {
+      return res.status(400).json({ error: 'Order exceeds your budget' });
+    }
+
+    const confirmation = `conf_${require('crypto').randomUUID()}`;
+
+    await pool.query(
+      `INSERT INTO order_previews
+       (user_id, confirmation_id, status)
+       VALUES ($1, $2, 'PENDING_CONFIRMATION')`,
+      [userId, confirmation]
+    );
+
+    res.json({
+      confirmation_id: confirmation,
+      total_price: total,
+      status: 'PENDING_CONFIRMATION'
+    });
   } catch (err) {
     console.error('Order preview error:', err);
     res.status(500).json({ error: 'Internal server error' });
@@ -339,78 +470,142 @@ app.post('/api/preview_order', authenticateToken, async (req, res) => {
 
 // Place order - requires confirmation ID
 app.post('/api/place_order', authenticateToken, async (req, res) => {
+  const client = await pool.connect();
+
   try {
     const userId = req.user.user_id;
-    const { confirmationId } = req.body;
+    const confirmationId = req.body.confirmation_id || req.body.confirmationId;
+
     if (!confirmationId) {
       return res.status(400).json({ error: 'Confirmation ID required' });
     }
 
-    // Verify confirmation ID exists and belongs to user
-    const preview = await pool.query(
-      'SELECT * FROM order_previews WHERE user_id = $1 AND confirmation_id = $2 AND status = $3',
-      [userId, confirmationId, 'PLACED']
+    await client.query('BEGIN');
+
+    const preview = await client.query(
+      `SELECT * FROM order_previews
+       WHERE user_id = $1
+       AND confirmation_id = $2
+       AND status = 'PENDING_CONFIRMATION'
+       FOR UPDATE`,
+      [userId, confirmationId]
     );
 
-    if (preview.rows.length === 0) {
-      return res.status(400).json({ error: 'Invalid or expired confirmation ID' });
+    if (!preview.rows.length) {
+      throw new Error('Invalid or already used confirmation ID');
     }
 
-    // Get user details to check budget
-    const user = await pool.query('SELECT budget FROM users WHERE user_id = $1', [userId]);
-    if (user.rows.length === 0) {
-      return res.status(500).json({ error: 'User not found' });
-    }
-
-    const userBudget = parseFloat(user.rows[0].budget);
-
-    // Get the dishes from the cart to calculate total
-    const cartItems = await pool.query(
-      'SELECT ci.*, d.price FROM cart_items ci JOIN dishes d ON ci.dish_id = d.dish_id WHERE ci.user_id = $1',
+    const cart = await client.query(
+      `SELECT ci.quantity, d.price, d.restaurant_id, d.allergens
+       FROM cart_items ci
+       JOIN dishes d ON d.dish_id = ci.dish_id
+       WHERE ci.user_id = $1`,
       [userId]
     );
 
-    let totalPrice = 0;
-    cartItems.rows.forEach(item => {
-      totalPrice += item.price * (item.quantity || 1);
-    });
+    if (!cart.rows.length) throw new Error('Cart is empty');
 
-    // Budget enforcement
-    if (totalPrice > userBudget) {
-      return res.status(400).json({
-        error: `Order total ₹${totalPrice} exceeds your budget of ₹${userBudget}`
-      });
+    const restaurantIds = [...new Set(
+      cart.rows.map(item => item.restaurant_id)
+    )];
+
+    if (restaurantIds.length !== 1) {
+      throw new Error('Cart must contain one restaurant only');
     }
 
-    // Update status to ACCEPTED
-    await pool.query(
-      'UPDATE order_previews SET status = $1 WHERE user_id = $2 AND confirmation_id = $3',
-      ['ACCEPTED', userId, confirmationId]
+    const total = cart.rows.reduce(
+      (sum, item) => sum + Number(item.price) * item.quantity,
+      0
     );
+
+    if (total > req.user.budget) {
+      throw new Error('Order exceeds your budget');
+    }
+
+    const userAllergens = (req.user.allergens || [])
+      .map(a => String(a).toLowerCase().trim());
+
+    for (const item of cart.rows) {
+      const dishAllergens = (item.allergens || [])
+        .map(a => String(a).toLowerCase().trim());
+
+      if (!checkAllergens(item.allergens, req.user.allergens)) {
+        throw new Error('Order contains an allergen in your profile');
+      }
+    }
+
+    const order = await client.query(
+      `INSERT INTO orders
+       (user_id, confirmation_id, restaurant_id, total_price, status)
+       VALUES ($1, $2, $3, $4, 'ACCEPTED')
+       RETURNING order_id`,
+      [userId, confirmationId, restaurantIds[0], total]
+    );
+
+    await client.query(
+      `UPDATE order_previews
+       SET status = 'ACCEPTED', updated_at = NOW()
+       WHERE user_id = $1 AND confirmation_id = $2`,
+      [userId, confirmationId]
+    );
+
+    await client.query(
+      'DELETE FROM cart_items WHERE user_id = $1',
+      [userId]
+    );
+
+    await client.query('COMMIT');
 
     res.json({
       success: true,
-      orderId: `ord_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`,
-      confirmationId,
-      status: 'ACCEPTED',
-      totalPrice
+      order_id: order.rows[0].order_id,
+      confirmation_id: confirmationId,
+      total_price: total,
+      status: 'ACCEPTED'
     });
+
   } catch (err) {
+  try {
+      await client.query('ROLLBACK');
+    } catch (rollbackError) {
+      console.error('Rollback error:', rollbackError);
+    }
+
     console.error('Order placement error:', err);
-    res.status(500).json({ error: 'Internal server error' });
+
+    const clientErrorMessages = [
+      'Invalid or already used confirmation ID',
+      'Cart is empty',
+      'Cart must contain one restaurant only',
+      'Order exceeds your budget',
+      'Order contains an allergen in your profile'
+    ];
+
+    const isClientError = clientErrorMessages.includes(err.message);
+
+    res.status(isClientError ? 400 : 500).json({
+      error: isClientError ? err.message : 'Internal server error'
+    });
+  } finally {
+    client.release();
   }
 });
 
 // Track order status
 app.get('/api/orders/:id', authenticateToken, async (req, res) => {
   try {
-    const { id } = req.params;
-    const userId = req.user.user_id;
     const order = await pool.query(
-      'SELECT * FROM order_previews WHERE confirmation_id = $1 AND user_id = $2',
-      [id, userId]
+      `SELECT order_id, confirmation_id, restaurant_id,
+              total_price, status, created_at, delivered_at
+       FROM orders
+       WHERE order_id = $1 AND user_id = $2`,
+      [req.params.id, req.user.user_id]
     );
-    if (order.rows.length === 0) return res.status(404).json({ error: 'Order not found' });
+
+    if (!order.rows.length) {
+      return res.status(404).json({ error: 'Order not found' });
+    }
+
     res.json(order.rows[0]);
   } catch (err) {
     console.error('Order track error:', err);
@@ -420,55 +615,105 @@ app.get('/api/orders/:id', authenticateToken, async (req, res) => {
 
 // Cancel order
 app.post('/api/orders/:id/cancel', authenticateToken, async (req, res) => {
-  try {
-    const { id } = req.params;
-    const userId = req.user.user_id;
-    const order = await pool.query(
-      'SELECT * FROM order_previews WHERE confirmation_id = $1 AND user_id = $2',
-      [id, userId]
-    );
-    if (order.rows.length === 0) return res.status(404).json({ error: 'Order not found' });
+  const client = await pool.connect();
 
-    await pool.query(
-      'UPDATE order_previews SET status = $1 WHERE confirmation_id = $2 AND user_id = $3 AND status != $1',
-      ['CANCELLED', id, userId]
+  try {
+    await client.query('BEGIN');
+
+    const order = await client.query(
+      `SELECT order_id, confirmation_id, status
+       FROM orders
+       WHERE order_id = $1 AND user_id = $2
+       FOR UPDATE`,
+      [req.params.id, req.user.user_id]
     );
+
+    if (!order.rows.length) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'Order not found' });
+    }
+
+    const current = order.rows[0];
+
+    if (['DELIVERED', 'CANCELLED'].includes(current.status)) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({
+        error: `Cannot cancel an order with status ${current.status}`
+      });
+    }
+
+    await client.query(
+      `UPDATE orders SET status = 'CANCELLED'
+       WHERE order_id = $1`,
+      [current.order_id]
+    );
+
+    await client.query(
+      `UPDATE order_previews
+       SET status = 'CANCELLED', updated_at = NOW()
+       WHERE confirmation_id = $1 AND user_id = $2`,
+      [current.confirmation_id, req.user.user_id]
+    );
+
+    await client.query('COMMIT');
+
     res.json({ success: true, status: 'CANCELLED' });
+
   } catch (err) {
+  try {
+      await client.query('ROLLBACK');
+    } catch (rollbackError) {
+      console.error('Rollback error:', rollbackError);
+    }
+
     console.error('Order cancel error:', err);
     res.status(500).json({ error: 'Internal server error' });
+  } finally {
+    client.release();
   }
 });
 
 // ========== Order Status Simulator (background) ==========
 
-// Simulate order progression every 5 seconds
-setInterval(() => {
-  pool.query('SELECT * FROM order_previews WHERE status IN ($1, $2, $3)', ['ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY'], (err, result) => {
-    if (err || result.rows.length === 0) return;
+if (require.main === module) {
+  // Advance order status every 30 seconds per stage
+  setInterval(async () => {
+    try {
+      await pool.query(`
+        UPDATE orders
+        SET
+          status = CASE status
+            WHEN 'ACCEPTED' THEN 'PREPARING'
+            WHEN 'PREPARING' THEN 'OUT_FOR_DELIVERY'
+            WHEN 'OUT_FOR_DELIVERY' THEN 'DELIVERED'
+          END,
+          updated_at = NOW(),
+          delivered_at = CASE
+            WHEN status = 'OUT_FOR_DELIVERY' THEN NOW()
+            ELSE delivered_at
+          END
+        WHERE status IN ('ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY')
+          AND updated_at <= NOW() - INTERVAL '30 seconds'
+      `);
 
-    result.rows.forEach(order => {
-      let newStatus;
-      switch (order.status) {
-        case 'PLACED': newStatus = 'ACCEPTED'; break;
-        case 'ACCEPTED': newStatus = 'PREPARING'; break;
-        case 'PREPARING': newStatus = 'OUT_FOR_DELIVERY'; break;
-        case 'OUT_FOR_DELIVERY': newStatus = 'DELIVERED'; break;
-        default: return;
-      }
+      await pool.query(`
+        UPDATE order_previews op
+        SET status = o.status, updated_at = NOW()
+        FROM orders o
+        WHERE op.confirmation_id = o.confirmation_id
+          AND op.user_id = o.user_id
+          AND op.status != o.status
+      `);
+    } catch (err) {
+      console.error('Order status simulator error:', err);
+    }
+  }, 5000);
 
-      pool.query(
-        'UPDATE order_previews SET status = $1 WHERE user_id = $2 AND confirmation_id = $3',
-        [newStatus, order.user_id, order.confirmation_id]
-      );
-    });
+  const PORT = process.env.PORT || 3000;
+
+  app.listen(PORT, () => {
+    console.log(`API server running on port ${PORT}`);
   });
-}, 5000);
-
-const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => console.log(`API server running on port ${PORT}`));
+}
 
 module.exports = app;
-
-
-

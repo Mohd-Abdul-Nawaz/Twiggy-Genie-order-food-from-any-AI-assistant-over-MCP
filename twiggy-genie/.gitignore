@@ -1,0 +1,5 @@
+node_modules/
+.env
+**/.env
+dataset/
+api/index.js.backup*

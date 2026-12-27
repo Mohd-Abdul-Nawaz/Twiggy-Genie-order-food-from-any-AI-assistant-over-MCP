@@ -57,6 +57,7 @@ async function authenticate(req, res, next) {
     req.user = result.rows[0];
     next();
   } catch (error) {
+    console.error('MCP authentication error:', error.message);
     return res.status(401).json({ error: 'Invalid token' });
   }
 }
@@ -250,7 +251,7 @@ function createMcpServer(user) {
     },
     async ({ dish_id, quantity }) => {
       const dish = await pool.query(
-        'SELECT restaurant_id, allergens FROM dishes WHERE dish_id = $1',
+        'SELECT restaurant_id, allergens, veg, jain FROM dishes WHERE dish_id = $1',
         [dish_id]
       );
 
@@ -366,110 +367,126 @@ function createMcpServer(user) {
 
   // 6. Place order
   server.registerTool(
-    'place_order',
-    {
-      description: 'Confirm and place an order using its confirmation ID.',
-      inputSchema: {
-        confirmation_id: z.string()
-      }
-    },
-    async ({ confirmation_id }) => {
-      const client = await pool.connect();
-
-      try {
-        await client.query('BEGIN');
-
-        const preview = await client.query(
-          `SELECT * FROM order_previews
-           WHERE user_id = $1 AND confirmation_id = $2
-           AND status = 'PENDING_CONFIRMATION' FOR UPDATE`,
-          [user.user_id, confirmation_id]
-        );
-
-        if (!preview.rows.length) {
-          throw new Error('Invalid or already used confirmation ID');
-        }
-
-        const cart = await client.query(
-          `SELECT ci.quantity, d.price, d.restaurant_id,
-                  d.allergens
-           FROM cart_items ci
-           JOIN dishes d ON d.dish_id = ci.dish_id
-           WHERE ci.user_id = $1`,
-          [user.user_id]
-        );
-
-        if (!cart.rows.length) throw new Error('Cart is empty');
-
-        const restaurantIds = [
-          ...new Set(cart.rows.map(item => item.restaurant_id))
-        ];
-
-        if (restaurantIds.length !== 1) {
-          throw new Error('Cart must contain one restaurant only');
-        }
-
-        let total = 0;
-        const allergens = [];
-
-        for (const item of cart.rows) {
-          total += item.price * item.quantity;
-          allergens.push(...(item.allergens || []));
-        }
-
-        if (total > user.budget) {
-          throw new Error('Order exceeds your budget');
-        }
-
-        if (!checkAllergens(allergens, user.allergens)) {
-          throw new Error('Order contains an allergen in your profile');
-        }
-
-        const order = await client.query(
-          `INSERT INTO orders
-            (user_id, confirmation_id, restaurant_id,
-             total_price, status)
-           VALUES ($1, $2, $3, $4, 'ACCEPTED')
-           RETURNING order_id`,
-          [
-            user.user_id,
-            confirmation_id,
-            restaurantIds[0],
-            total
-          ]
-        );
-
-        await client.query(
-          `UPDATE order_previews
-           SET status = 'ACCEPTED', updated_at = NOW()
-           WHERE confirmation_id = $1`,
-          [confirmation_id]
-        );
-
-        await client.query(
-          'DELETE FROM cart_items WHERE user_id = $1',
-          [user.user_id]
-        );
-
-        await client.query('COMMIT');
-
-        return toolResult({
-          success: true,
-          order_id: order.rows[0].order_id,
-          confirmation_id,
-          total_price: total,
-          status: 'ACCEPTED'
-        });
-
-      } catch (error) {
-        await client.query('ROLLBACK');
-        throw error;
-      } finally {
-        client.release();
-      }
+  'place_order',
+  {
+    description: 'Confirm and place an order using its confirmation ID.',
+    inputSchema: {
+      confirmation_id: z.string()
     }
-  );
+  },
+  async ({ confirmation_id }) => {
+    const client = await pool.connect();
 
+    try {
+      await client.query('BEGIN');
+
+      const preview = await client.query(
+        `SELECT * FROM order_previews
+         WHERE user_id = $1
+           AND confirmation_id = $2
+           AND status = 'PENDING_CONFIRMATION'
+         FOR UPDATE`,
+        [user.user_id, confirmation_id]
+      );
+
+      if (!preview.rows.length) {
+        throw new Error('Invalid or already used confirmation ID');
+      }
+
+      const cart = await client.query(
+        `SELECT ci.quantity, d.price, d.restaurant_id,
+                d.allergens, d.veg, d.jain
+         FROM cart_items ci
+         JOIN dishes d ON d.dish_id = ci.dish_id
+         WHERE ci.user_id = $1`,
+        [user.user_id]
+      );
+
+      if (!cart.rows.length) {
+        throw new Error('Cart is empty');
+      }
+
+      const restaurantIds = [
+        ...new Set(cart.rows.map(item => item.restaurant_id))
+      ];
+
+      if (restaurantIds.length !== 1) {
+        throw new Error('Cart must contain one restaurant only');
+      }
+
+      let total = 0;
+      const allergens = [];
+
+      for (const item of cart.rows) {
+        if (user.diet === 'veg' && !item.veg) {
+          throw new Error('Order contains a non-vegetarian dish');
+        }
+
+        if (user.diet === 'jain' && (!item.jain || !item.veg)) {
+          throw new Error('Order contains a non-Jain dish');
+        }
+
+        total += Number(item.price) * item.quantity;
+        allergens.push(...(item.allergens || []));
+      }
+
+      if (total > user.budget) {
+        throw new Error('Order exceeds your budget');
+      }
+
+      if (!checkAllergens(allergens, user.allergens)) {
+        throw new Error('Order contains an allergen in your profile');
+      }
+
+      const order = await client.query(
+        `INSERT INTO orders
+          (user_id, confirmation_id, restaurant_id,
+           total_price, status)
+         VALUES ($1, $2, $3, $4, 'ACCEPTED')
+         RETURNING order_id`,
+        [
+          user.user_id,
+          confirmation_id,
+          restaurantIds[0],
+          total
+        ]
+      );
+
+      await client.query(
+        `UPDATE order_previews
+         SET status = 'ACCEPTED', updated_at = NOW()
+         WHERE user_id = $1 AND confirmation_id = $2`,
+        [user.user_id, confirmation_id]
+      );
+
+      await client.query(
+        'DELETE FROM cart_items WHERE user_id = $1',
+        [user.user_id]
+      );
+
+      await client.query('COMMIT');
+
+      return toolResult({
+        success: true,
+        order_id: order.rows[0].order_id,
+        confirmation_id,
+        total_price: total,
+        status: 'ACCEPTED'
+      });
+
+    } catch (error) {
+      try {
+        await client.query('ROLLBACK');
+      } catch (rollbackError) {
+        console.error('Rollback error:', rollbackError);
+      }
+
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+);
   // 7. Track order
   server.registerTool(
     'track_order',
@@ -516,26 +533,31 @@ function createMcpServer(user) {
           [order_id, user.user_id]
         );
 
-        if (!result.rows.length) throw new Error('Order not found');
+        if (!result.rows.length) {
+          throw new Error('Order not found');
+        }
 
         const order = result.rows[0];
 
         if (['DELIVERED', 'CANCELLED'].includes(order.status)) {
-          throw new Error(`Cannot cancel an order with status ${order.status}`);
+          throw new Error(
+            `Cannot cancel an order with status ${order.status}`
+          );
         }
 
         await client.query(
-          `UPDATE orders SET status = 'CANCELLED'
-           WHERE order_id = $1`,
-          [order_id]
+          `UPDATE orders
+           SET status = 'CANCELLED', updated_at = NOW()
+           WHERE order_id = $1 AND user_id = $2`,
+          [order_id, user.user_id]
         );
 
         if (order.confirmation_id) {
           await client.query(
             `UPDATE order_previews
              SET status = 'CANCELLED', updated_at = NOW()
-             WHERE confirmation_id = $1`,
-            [order.confirmation_id]
+             WHERE confirmation_id = $1 AND user_id = $2`,
+            [order.confirmation_id, user.user_id]
           );
         }
 
@@ -548,34 +570,25 @@ function createMcpServer(user) {
         });
 
       } catch (error) {
-        await client.query('ROLLBACK');
+        try {
+          await client.query('ROLLBACK');
+        } catch (rollbackError) {
+          console.error('Rollback error:', rollbackError);
+        }
+
         throw error;
       } finally {
         client.release();
       }
     }
   );
-
-  return server;
+    return server;
 }
 
-// Health check
-app.get('/health', (req, res) => {
-  res.json({ status: 'ok', message: 'Twiggy MCP server is running' });
-});
-
-// Stateless Streamable HTTP endpoint.
-// Each request is authenticated and gets a server bound to that user.
-app.post('/mcp', authenticate, async (req, res) => {
+app.all('/mcp', authenticate, async (req, res) => {
   const server = createMcpServer(req.user);
-
   const transport = new StreamableHTTPServerTransport({
-    sessionIdGenerator: undefined,
-    enableJsonResponse: true
-  });
-
-  res.on('close', () => {
-    transport.close();
+    sessionIdGenerator: undefined
   });
 
   try {
@@ -583,21 +596,13 @@ app.post('/mcp', authenticate, async (req, res) => {
     await transport.handleRequest(req, res, req.body);
   } catch (error) {
     console.error('MCP request error:', error);
-
     if (!res.headersSent) {
       res.status(500).json({ error: 'MCP request failed' });
     }
   } finally {
+    await transport.close();
     await server.close();
   }
-});
-
-app.get('/mcp', (req, res) => {
-  res.status(405).send('GET is not supported in stateless mode');
-});
-
-app.delete('/mcp', (req, res) => {
-  res.status(405).send('DELETE is not supported in stateless mode');
 });
 
 const PORT = process.env.PORT || 3001;
@@ -611,12 +616,14 @@ async function start() {
   });
 }
 
-start().catch(error => {
-  console.error('Failed to start MCP server:', error);
-  process.exit(1);
-});
+if (require.main === module) {
+  start().catch(error => {
+    console.error('Failed to start MCP server:', error);
+    process.exit(1);
+  });
+}
 
-module.exports = app;
+module.exports = { app, start };
 
 
 
